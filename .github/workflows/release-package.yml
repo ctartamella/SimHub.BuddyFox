@@ -1,6 +1,9 @@
 name: Build and Package Release
 
 on:
+  push:
+    branches:
+      - main
   release:
     types: [published]
   workflow_dispatch:
@@ -11,6 +14,9 @@ permissions:
 jobs:
   build-and-package:
     runs-on: windows-latest
+    env:
+      SIMHUB_REF_DIR: ${{ github.workspace }}\\simhub\\_simhub_refs
+      SIMHUB_DEPS_URL: ${{ secrets.SIMHUB_DEPS_URL }}
 
     steps:
       - name: Checkout
@@ -19,10 +25,50 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      - name: Prepare SimHub reference DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $refDir = $env:SIMHUB_REF_DIR
+          New-Item -ItemType Directory -Path $refDir -Force | Out-Null
+
+          if ($env:SIMHUB_DEPS_URL) {
+            Write-Host "Downloading SimHub dependencies from: $env:SIMHUB_DEPS_URL"
+            $zipPath = Join-Path $env:RUNNER_TEMP "simhub-deps.zip"
+            Invoke-WebRequest -Uri $env:SIMHUB_DEPS_URL -OutFile $zipPath
+            Write-Host "Extracting to: $refDir"
+            Expand-Archive -Path $zipPath -DestinationPath $refDir -Force
+          } else {
+            throw "SIMHUB_DEPS_URL secret is not set. Please add it to repository secrets."
+          }
+
+          $required = @(
+            'GameReaderCommon.dll',
+            'log4net.dll',
+            'MahApps.Metro.dll',
+            'SimHub.Logging.dll',
+            'SimHub.Plugins.dll'
+          )
+
+          $missing = @()
+          foreach ($dll in $required) {
+            $dllPath = Join-Path $refDir $dll
+            if (-not (Test-Path $dllPath)) {
+              $missing += $dll
+            }
+          }
+
+          if ($missing.Count -gt 0) {
+            throw "Missing SimHub reference DLLs in '$refDir': $($missing -join ', '). Ensure the zip at SIMHUB_DEPS_URL contains these files at the archive root."
+          }
+          
+          Write-Host "All required SimHub DLLs found."
+
       - name: Build solution (Release)
         shell: pwsh
         run: |
-          msbuild "simhub/SimHub.BuddyFox.sln" /t:Build /p:Configuration=Release /p:Platform="Any CPU"
+          msbuild "simhub/SimHub.BuddyFox.sln" /t:Build /p:Configuration=Release /p:Platform="Any CPU" /p:SIMHUB_INSTALL_PATH="${env:SIMHUB_REF_DIR}\\"
 
       - name: Create release package
         id: package
