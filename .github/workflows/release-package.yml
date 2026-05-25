@@ -1,0 +1,77 @@
+name: Build and Package Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build solution (Release)
+        shell: pwsh
+        run: |
+          msbuild "simhub/SimHub.BuddyFox.sln" /t:Build /p:Configuration=Release /p:Platform="Any CPU"
+
+      - name: Create release package
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $dllPath = "simhub/SimHub.BuddyFox/bin/Release/SimHub.BuddyFox.dll"
+          if (-not (Test-Path $dllPath)) {
+            throw "Expected DLL was not found at: $dllPath"
+          }
+
+          $stageDir = Join-Path $PWD "package"
+          if (Test-Path $stageDir) {
+            Remove-Item $stageDir -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stageDir "dcs") | Out-Null
+
+          Copy-Item $dllPath (Join-Path $stageDir "SimHub.BuddyFox.dll") -Force
+          Copy-Item "dcs/*.lua" (Join-Path $stageDir "dcs") -Force
+
+          $tag = if ("${{ github.event_name }}" -eq "release") {
+            "${{ github.event.release.tag_name }}"
+          } else {
+            "manual-${{ github.run_number }}"
+          }
+
+          $zipName = "SimHub.BuddyFox-$tag.zip"
+          $zipPath = Join-Path $PWD $zipName
+
+          if (Test-Path $zipPath) {
+            Remove-Item $zipPath -Force
+          }
+
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath
+
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.zip_path }}
+
+      - name: Upload zip to GitHub release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.package.outputs.zip_path }}
